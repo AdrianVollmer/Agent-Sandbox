@@ -11,6 +11,7 @@ log = logging.getLogger(__name__)
 DYNAMIC_DIR_PATH = "/etc/squid/agent-sandbox"
 DOMAINS_FILE = "domains.txt"
 IPS_FILE = "ips.txt"
+HOSTS_FILE = "hosts"
 # The image default, read by `agent-sandbox blocked`
 ACCESS_LOG_PATH = "/var/log/squid/access.log"
 
@@ -64,6 +65,12 @@ http_access deny !Safe_ports
 http_access deny CONNECT !SSL_ports
 {allow_lines}
 http_access deny all
+
+# Seeded with proxy.host_dns results at project creation and appended to by
+# `agent-sandbox allow`, so Squid can look up these names in environments
+# where its own DNS cannot reach a resolver. This replaces the default
+# /etc/hosts; hosts_file is a single-value directive, not cumulative.
+hosts_file {DYNAMIC_DIR_PATH}/{HOSTS_FILE}
 
 cache deny all
 pid_filename none

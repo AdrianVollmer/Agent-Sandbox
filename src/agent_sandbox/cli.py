@@ -1,6 +1,7 @@
 """Command line interface."""
 
 # Avoid top level imports in this file for optimal start up times
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -56,12 +57,15 @@ def _write_project(config: "Config", directory: Path) -> Path:
     squid_conf = directory / "squid.conf"
     squid_conf.write_text(render_squid_conf(config.proxy))
     dynamic_dir = directory / DYNAMIC_DIR
-    DynamicAllowlist(dynamic_dir).create()
+    allowlist = DynamicAllowlist(dynamic_dir)
+    allowlist.create()
     proxy_hosts = None
     if config.proxy.host_dns:
         from agent_sandbox.hostdns import pinnable_names, resolve_on_host
 
         proxy_hosts = resolve_on_host(pinnable_names(config.proxy))
+        # Seed the hosts file Squid reads; /etc/hosts is no longer the source
+        allowlist.pin_hosts(proxy_hosts)
     try:
         compose = build_compose(
             config,
@@ -272,18 +276,28 @@ def blocked(session_name: str | None) -> None:
         click.echo(f"{denial.count:>5}  {denial.last_seen.strftime('%H:%M:%S')}  {port:>5}  {denial.host}")
 
 
-def _change_allowlist(session_name: str | None, destinations: tuple[str, ...], *, add: bool) -> None:
+def _pinnable(entries: Iterable[str]) -> list[str]:
+    """Return the entries that can be resolved and pinned: not a wildcard, not a network."""
+    return [e for e in entries if "/" not in e and not e.startswith(".")]
+
+
+def _change_allowlist(session: "Session", destinations: Iterable[str], *, add: bool) -> None:
     from agent_sandbox.allowlist import parse_destination
     from agent_sandbox.config import ConfigError
     from agent_sandbox.engine import EngineError
+    from agent_sandbox.hostdns import resolve_on_host
 
-    session = _select(session_name)
     allowlist = session.allowlist
     try:
         requested = list(dict.fromkeys(map(parse_destination, destinations)))
         changed = allowlist.add(requested) if add else allowlist.remove(requested)
     except ConfigError as e:
         raise click.UsageError(str(e)) from e
+    pinnable = _pinnable(changed)
+    if add and pinnable:
+        allowlist.pin_hosts(resolve_on_host(pinnable))
+    elif not add and pinnable:
+        allowlist.unpin_hosts(pinnable)
     verb, unchanged = ("allowed", "already allowed") if add else ("revoked", "not a dynamic exception")
     for entry in changed:
         click.echo(f"{verb}: {entry}")
@@ -301,14 +315,37 @@ def _change_allowlist(session_name: str | None, destinations: tuple[str, ...], *
 
 @cli.command()
 @_SESSION_OPTION
-@click.argument("destinations", nargs=-1, required=True)
-def allow(session_name: str | None, destinations: tuple[str, ...]) -> None:
+@click.option("--all", "allow_all", is_flag=True, help="Allow every destination the proxy has denied so far.")
+@click.argument("destinations", nargs=-1)
+def allow(session_name: str | None, allow_all: bool, destinations: tuple[str, ...]) -> None:
     """Let a running session reach DESTINATIONS until it ends.
 
     A destination is a domain (.example.com includes subdomains), an IP
     address or a network. Ports stay limited to those in the config.
     """
-    _change_allowlist(session_name, destinations, add=True)
+    from agent_sandbox.engine import EngineError
+
+    if allow_all and destinations:
+        raise click.UsageError("--all takes no DESTINATIONS")
+    if not allow_all and not destinations:
+        raise click.UsageError("Pass DESTINATIONS or --all")
+    session = _select(session_name)
+    if allow_all:
+        from agent_sandbox.accesslog import denied_destinations
+
+        try:
+            log_text = session.project.proxy_access_log()
+        except EngineError as e:
+            raise click.ClickException(str(e)) from e
+        allowlist = session.allowlist
+        # dict.fromkeys dedupes while preserving newest-first order
+        destinations = tuple(
+            dict.fromkeys(d.host for d in denied_destinations(log_text.splitlines()) if not allowlist.allows(d.host))
+        )
+        if not destinations:
+            click.echo("Nothing blocked")
+            return
+    _change_allowlist(session, destinations, add=True)
 
 
 @cli.command()
@@ -319,4 +356,4 @@ def revoke(session_name: str | None, destinations: tuple[str, ...]) -> None:
 
     New connections are refused right away, open ones stay up.
     """
-    _change_allowlist(session_name, destinations, add=False)
+    _change_allowlist(_select(session_name), destinations, add=False)

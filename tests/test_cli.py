@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 import tempfile
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -171,6 +172,22 @@ def test_render_with_host_dns_pins_names(write_config: Callable[..., Path], monk
     assert compose["services"]["proxy"]["extra_hosts"] == ["ai.syss.intern:10.1.2.3"]
 
 
+def test_run_with_host_dns_seeds_the_hosts_file(
+    write_config: Callable[..., Path], fake_run: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Squid's hosts_file reads one file only, so the host_dns pin must land
+    # in the dynamic hosts file; /etc/hosts is no longer consulted
+    def resolve(host: str, *_args: Any, **_kwargs: Any) -> list[tuple[Any, ...]]:
+        return [(2, 1, 6, "", ("10.1.2.3", 0))]
+
+    monkeypatch.setattr("agent_sandbox.hostdns.socket.getaddrinfo", resolve)
+    config = write_config('[agent]\nimage = "i"\n[proxy]\nallowed_domains = ["ai.syss.intern"]\nhost_dns = true')
+    result = CliRunner().invoke(cli, ["run", "--config", str(config)])
+    assert result.exit_code == 3, result.output
+    hosts = fake_run["teardown"]["cleanup"] / "dynamic" / "hosts"
+    assert hosts.read_text() == "10.1.2.3\tai.syss.intern\n"
+
+
 def test_run_registers_session_while_agent_runs(
     write_config: Callable[..., Path], fake_run: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -219,12 +236,53 @@ def reloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return calls
 
 
-def test_allow_adds_exceptions_and_reloads(live_session: Session, reloads: list[str]) -> None:
+@pytest.fixture
+def host_resolver(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
+    table: dict[str, list[str]] = {}
+
+    def resolve(host: str, *_args: Any, **_kwargs: Any) -> list[tuple[Any, ...]]:
+        if host not in table:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in table[host]]
+
+    monkeypatch.setattr("agent_sandbox.hostdns.socket.getaddrinfo", resolve)
+    return table
+
+
+def test_allow_adds_exceptions_and_reloads(
+    live_session: Session, reloads: list[str], host_resolver: dict[str, list[str]]
+) -> None:
+    host_resolver["pypi.org"] = ["151.101.0.223"]
     result = CliRunner().invoke(cli, ["allow", "pypi.org", "10.0.0.0/8"])
     assert result.exit_code == 0, result.output
     assert live_session.allowlist.entries() == ["pypi.org", "10.0.0.0/8"]
     assert reloads == ["agent-sandbox-abcd1234"]
     assert "pypi.org" in result.output
+    # Resolvable, non-wildcard domains are pinned so Squid does not have to
+    # resolve them itself, which fails in environments where host_dns is set
+    assert live_session.allowlist.pins() == {"pypi.org": ["151.101.0.223"]}
+
+
+def test_allow_skips_pinning_for_wildcards_and_unresolvable_names(
+    live_session: Session, reloads: list[str], host_resolver: dict[str, list[str]]
+) -> None:
+    host_resolver["known.com"] = ["10.0.0.1"]
+    result = CliRunner().invoke(cli, ["allow", ".wild.com", "known.com", "missing.com"])
+    assert result.exit_code == 0, result.output
+    # Wildcards cannot be pinned, failed lookups fall back to Squid's resolver
+    assert live_session.allowlist.pins() == {"known.com": ["10.0.0.1"]}
+
+
+def test_revoke_also_unpins_the_name(
+    live_session: Session, reloads: list[str], host_resolver: dict[str, list[str]]
+) -> None:
+    host_resolver["pypi.org"] = ["151.101.0.223"]
+    host_resolver["github.com"] = ["140.82.114.4"]
+    CliRunner().invoke(cli, ["allow", "pypi.org", "github.com"])
+    reloads.clear()
+    result = CliRunner().invoke(cli, ["revoke", "pypi.org"])
+    assert result.exit_code == 0, result.output
+    assert live_session.allowlist.pins() == {"github.com": ["140.82.114.4"]}
 
 
 def test_allow_nothing_new_skips_reload(live_session: Session, reloads: list[str]) -> None:
@@ -299,6 +357,57 @@ def test_blocked_lists_denials_not_allowed_since(live_session: Session, monkeypa
     [line] = [line for line in result.output.splitlines() if "pypi.org" in line]
     assert line.split()[0] == "2"
     assert "github.com" not in result.output
+
+
+def test_allow_all_adds_every_blocked_destination(
+    live_session: Session,
+    reloads: list[str],
+    host_resolver: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("agent_sandbox.engine.ComposeProject.proxy_access_log", lambda self: ACCESS_LOG)
+    host_resolver["pypi.org"] = ["151.101.0.223"]
+    host_resolver["github.com"] = ["140.82.114.4"]
+    result = CliRunner().invoke(cli, ["allow", "--all"])
+    assert result.exit_code == 0, result.output
+    assert sorted(live_session.allowlist.entries()) == ["github.com", "pypi.org"]
+    assert reloads == ["agent-sandbox-abcd1234"]
+
+
+def test_allow_all_skips_already_allowed(
+    live_session: Session,
+    reloads: list[str],
+    host_resolver: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("agent_sandbox.engine.ComposeProject.proxy_access_log", lambda self: ACCESS_LOG)
+    host_resolver["pypi.org"] = ["151.101.0.223"]
+    live_session.allowlist.add(["github.com"])
+    result = CliRunner().invoke(cli, ["allow", "--all"])
+    assert result.exit_code == 0, result.output
+    assert sorted(live_session.allowlist.entries()) == ["github.com", "pypi.org"]
+
+
+def test_allow_all_with_nothing_blocked(
+    live_session: Session, reloads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("agent_sandbox.engine.ComposeProject.proxy_access_log", lambda self: "")
+    result = CliRunner().invoke(cli, ["allow", "--all"])
+    assert result.exit_code == 0, result.output
+    assert "Nothing blocked" in result.output
+    assert reloads == []
+
+
+def test_allow_all_rejects_destinations(live_session: Session) -> None:
+    result = CliRunner().invoke(cli, ["allow", "--all", "pypi.org"])
+    assert result.exit_code == 2
+    assert "takes no DESTINATIONS" in result.output
+
+
+def test_allow_requires_destinations_or_all(live_session: Session) -> None:
+    result = CliRunner().invoke(cli, ["allow"])
+    assert result.exit_code == 2
+    assert "DESTINATIONS" in result.output or "--all" in result.output
 
 
 def test_blocked_nothing(live_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:

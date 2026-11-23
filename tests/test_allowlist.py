@@ -39,7 +39,7 @@ def test_create_makes_empty_files_readable_by_the_proxy_user(allowlist: DynamicA
     assert allowlist.entries() == []
     for path in (allowlist.directory, *allowlist.directory.iterdir()):
         assert stat.S_IMODE(path.stat().st_mode) & 0o005 == (0o005 if path.is_dir() else 0o004)
-    assert sorted(p.name for p in allowlist.directory.iterdir()) == ["domains.txt", "ips.txt"]
+    assert sorted(p.name for p in allowlist.directory.iterdir()) == ["domains.txt", "hosts", "ips.txt"]
 
 
 def test_add_splits_domains_and_ips(allowlist: DynamicAllowlist) -> None:
@@ -85,3 +85,30 @@ def test_remove(allowlist: DynamicAllowlist) -> None:
 def test_allows(allowlist: DynamicAllowlist, host: str, allowed: bool) -> None:
     allowlist.add(["pypi.org", ".example.com", "10.1.0.0/16"])
     assert allowlist.allows(host) is allowed
+
+
+def test_pin_hosts_writes_etc_hosts_format(allowlist: DynamicAllowlist) -> None:
+    # Squid consumes this file via hosts_file, which is /etc/hosts format
+    allowlist.pin_hosts({"pypi.org": ["151.101.0.223", "151.101.64.223"], "example.com": ["93.184.216.34"]})
+    assert (allowlist.directory / "hosts").read_text() == (
+        "93.184.216.34\texample.com\n151.101.0.223\tpypi.org\n151.101.64.223\tpypi.org\n"
+    )
+    assert allowlist.pins() == {"example.com": ["93.184.216.34"], "pypi.org": ["151.101.0.223", "151.101.64.223"]}
+
+
+def test_pin_hosts_merges_with_existing(allowlist: DynamicAllowlist) -> None:
+    allowlist.pin_hosts({"a.com": ["10.0.0.1"]})
+    allowlist.pin_hosts({"b.com": ["10.0.0.2"]})
+    assert allowlist.pins() == {"a.com": ["10.0.0.1"], "b.com": ["10.0.0.2"]}
+
+
+def test_pin_hosts_replaces_addresses_for_the_same_name(allowlist: DynamicAllowlist) -> None:
+    allowlist.pin_hosts({"a.com": ["10.0.0.1"]})
+    allowlist.pin_hosts({"a.com": ["10.0.0.9"]})
+    assert allowlist.pins() == {"a.com": ["10.0.0.9"]}
+
+
+def test_unpin_hosts_drops_names(allowlist: DynamicAllowlist) -> None:
+    allowlist.pin_hosts({"a.com": ["10.0.0.1"], "b.com": ["10.0.0.2"]})
+    allowlist.unpin_hosts(["a.com", "missing.com"])
+    assert allowlist.pins() == {"b.com": ["10.0.0.2"]}

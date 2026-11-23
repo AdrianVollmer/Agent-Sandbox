@@ -9,12 +9,12 @@ import ipaddress
 import logging
 import os
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from agent_sandbox.config import ConfigError, is_valid_domain, parse_network
-from agent_sandbox.squid import DOMAINS_FILE, IPS_FILE, normalize_domains
+from agent_sandbox.squid import DOMAINS_FILE, HOSTS_FILE, IPS_FILE, normalize_domains
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +62,7 @@ class DynamicAllowlist:
         self.directory.chmod(0o755)
         self._write(DOMAINS_FILE, [])
         self._write(IPS_FILE, [])
+        self._write(HOSTS_FILE, [])
 
     def domains(self) -> list[str]:
         """Return the allowed domains."""
@@ -97,6 +98,33 @@ class DynamicAllowlist:
         removed = [e for e in current if e in unwanted]
         self._save([e for e in current if e not in unwanted])
         return removed
+
+    def pins(self) -> dict[str, list[str]]:
+        """Return the name -> addresses map that Squid reads via `hosts_file`."""
+        pairs: dict[str, list[str]] = {}
+        for line in self._read(HOSTS_FILE):
+            ip, _, name = line.partition("\t")
+            if name:
+                pairs.setdefault(name, []).append(ip)
+        return pairs
+
+    def pin_hosts(self, mapping: Mapping[str, Iterable[str]]) -> None:
+        """Pin names to IPv4/IPv6 addresses; existing names in `mapping` are replaced."""
+        current = self.pins()
+        for name, ips in mapping.items():
+            current[name] = list(ips)
+        self._write_hosts(current)
+
+    def unpin_hosts(self, names: Iterable[str]) -> None:
+        """Drop these names from the hosts file; unknown names are ignored."""
+        current = self.pins()
+        for name in names:
+            current.pop(name, None)
+        self._write_hosts(current)
+
+    def _write_hosts(self, pairs: Mapping[str, Iterable[str]]) -> None:
+        lines = [f"{ip}\t{name}" for name in sorted(pairs) for ip in pairs[name]]
+        self._write(HOSTS_FILE, lines)
 
     def _save(self, entries: list[str]) -> None:
         self._write(DOMAINS_FILE, normalize_domains(e for e in entries if not _is_network(e)))

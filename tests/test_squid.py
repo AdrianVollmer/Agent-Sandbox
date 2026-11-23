@@ -76,3 +76,13 @@ def test_render_reads_dynamic_exceptions_from_files() -> None:
         # After the port checks, so exceptions can't open other ports
         assert lines.index("http_access deny CONNECT !SSL_ports") < lines.index(f"http_access allow {acl}")
         assert lines.index(f"http_access allow {acl}") < lines.index("http_access deny all")
+
+
+def test_render_points_hosts_file_at_the_dynamic_file() -> None:
+    # Squid's hosts_file is single-valued, so this one file replaces /etc/hosts
+    # entirely. It is seeded with host_dns results at project creation and
+    # appended to by `agent-sandbox allow`.
+    conf = render_squid_conf(ProxyConfig(allowed_domains=("example.com",)))
+    lines = conf.splitlines()
+    assert "hosts_file /etc/squid/agent-sandbox/hosts" in lines
+    assert sum(1 for line in lines if line.startswith("hosts_file ")) == 1

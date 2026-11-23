@@ -85,6 +85,7 @@ session from another terminal, without restarting:
 agent-sandbox sessions                 # running sessions and their exceptions
 agent-sandbox blocked                  # what the proxy denied, newest first
 agent-sandbox allow pypi.org .pythonhosted.org
+agent-sandbox allow --all              # unblock everything `blocked` just listed
 agent-sandbox revoke pypi.org
 agent-sandbox allow -s 1a2b3c4d 10.0.0.5   # pick a session by its ID
 ```
@@ -99,8 +100,10 @@ and `fish_source` work the same way).
 
 A destination is a domain (a leading dot includes subdomains), an IP address
 or a network. Exceptions last until the session ends; to keep one, add it to
-the config. They don't open extra ports, and with `proxy.host_dns` they are
-resolved by the proxy, not pinned.
+the config. They don't open extra ports. Non-wildcard names are resolved on
+the host and pinned for the proxy, same as `proxy.host_dns` does at startup,
+so they work in environments where Squid's own resolver cannot reach a DNS
+server.
 
 How it works: each session keeps its exceptions in files in its temporary
 directory, mounted read-only into the proxy. `allow` and `revoke` rewrite

@@ -131,5 +131,5 @@ foreign origin. The token grants shells in your sandboxes, so don't share it.
 `--host` can expose the UI to other machines, which you should only do on a
 network you trust.
 
-Shells start with `compose exec` in the session's container and end when you
+Shells run inside the session's agent or proxy container and end when you
 close the drawer or the tab.

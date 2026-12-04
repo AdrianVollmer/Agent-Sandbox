@@ -77,6 +77,9 @@ def ensure_image(
         raise EngineError(f"Building {tag} failed with exit code {code}")
 
 
+_SHELL_TERM = "TERM=xterm-256color"
+
+
 @dataclass(frozen=True)
 class ComposeProject:
     """A compose file on disk plus the engine and project name to run it with."""
@@ -84,6 +87,11 @@ class ComposeProject:
     engine: str
     file: Path
     name: str
+
+    @property
+    def agent_container(self) -> str:
+        """Return the name given to the agent's container, which `compose exec` cannot find."""
+        return f"{self.name}-agent"
 
     def _compose(self, *args: str) -> list[str]:
         return [self.engine, "compose", "-f", str(self.file), "-p", self.name, *args]
@@ -107,7 +115,9 @@ class ComposeProject:
         if result.returncode != 0:
             raise EngineError(f"Starting {PROXY_SERVICE} failed with exit code {result.returncode}")
 
-        cmd = self._compose("run", "--rm", "--no-deps", *run_args, AGENT_SERVICE, *command)
+        cmd = self._compose(
+            "run", "--rm", "--no-deps", "--name", self.agent_container, *run_args, AGENT_SERVICE, *command
+        )
         log.debug("Running %s", cmd)
         try:
             return runner(cmd, check=False).returncode
@@ -130,9 +140,15 @@ class ComposeProject:
 
         Run it with a terminal on stdin, compose then allocates one in the
         container. bash is preferred, many images only ship sh.
+
+        The agent's container is started by `compose run`, which `compose exec`
+        does not consider part of the service, so it is addressed by name.
         """
         script = "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi"
-        return self._compose("exec", "-e", "TERM=xterm-256color", service, "sh", "-c", script)
+        shell = ("sh", "-c", script)
+        if service == AGENT_SERVICE:
+            return [self.engine, "exec", "-it", "-e", _SHELL_TERM, self.agent_container, *shell]
+        return self._compose("exec", "-e", _SHELL_TERM, service, *shell)
 
     def reload_proxy(self, *, runner: Runner = subprocess.run) -> None:
         """Make Squid reread its configuration, including the dynamic exceptions.

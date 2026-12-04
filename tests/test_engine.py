@@ -51,7 +51,7 @@ def test_run_returns_exit_code() -> None:
     base = ["podman", "compose", "-f", "/tmp/c.yaml", "-p", "sb"]
     assert recorder.calls == [
         [*base, "up", "-d", "proxy"],
-        [*base, "run", "--rm", "--no-deps", "--user", "1000", "agent", "bash"],
+        [*base, "run", "--rm", "--no-deps", "--name", "sb-agent", "--user", "1000", "agent", "bash"],
     ]
     assert recorder.kwargs[0]["stdout"] == subprocess.DEVNULL
 
@@ -183,13 +183,20 @@ def test_reload_script_fails_without_squid(tmp_path: Path) -> None:
 
 def test_shell_command_execs_interactively_with_a_tty() -> None:
     project = ComposeProject(engine="podman", file=Path("/x/compose.yaml"), name="p")
-    argv = project.shell_command("agent")
+    argv = project.shell_command("proxy")
     assert argv[:6] == ["podman", "compose", "-f", "/x/compose.yaml", "-p", "p"]
     assert argv[6] == "exec"
     # Without -T compose allocates a TTY, which the shell needs for job control
     assert "-T" not in argv
     assert argv[argv.index("-e") + 1] == "TERM=xterm-256color"
-    assert "agent" in argv
+    assert "proxy" in argv
+
+
+def test_shell_command_for_the_agent_targets_the_run_container() -> None:
+    # `compose exec` only finds containers started by `up`, the agent's comes from `run`
+    project = ComposeProject(engine="docker", file=Path("/x/compose.yaml"), name="p")
+    argv = project.shell_command("agent")
+    assert argv[:6] == ["docker", "exec", "-it", "-e", "TERM=xterm-256color", "p-agent"]
 
 
 def test_shell_command_prefers_bash(tmp_path: Path) -> None:

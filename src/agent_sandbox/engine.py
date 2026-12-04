@@ -125,6 +125,15 @@ class ComposeProject:
             raise EngineError(detail)
         return result.stdout
 
+    def shell_command(self, service: str) -> list[str]:
+        """Return the command line for an interactive login shell in the running `service` container.
+
+        Run it with a terminal on stdin, compose then allocates one in the
+        container. bash is preferred, many images only ship sh.
+        """
+        script = "if command -v bash >/dev/null 2>&1; then exec bash -l; else exec sh -l; fi"
+        return self._compose("exec", "-e", "TERM=xterm-256color", service, "sh", "-c", script)
+
     def reload_proxy(self, *, runner: Runner = subprocess.run) -> None:
         """Make Squid reread its configuration, including the dynamic exceptions.
 

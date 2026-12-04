@@ -15,10 +15,17 @@ dependencies = [
 [project.scripts]
 agent-sandbox = "agent_sandbox.__main__:main"
 
+[project.optional-dependencies]
+webui = [
+    "aiohttp>=3.10",
+]
+
 [dependency-groups]
 dev = [
+    "aiohttp>=3.10",
     "prek>=0.5",
     "pytest>=8.0",
+    "pytest-aiohttp>=1.0",
     "ruff>=0.16",
     "ty>=0.0.1a0",
     "zensical>=0.0.62",
@@ -78,6 +85,7 @@ quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
 
 [tool.ty.environment]
 python-version = "3.12"

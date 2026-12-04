@@ -1,9 +1,7 @@
 import json
-import os
-import socket
+import sys
 import tempfile
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -212,43 +210,6 @@ def test_run_registers_session_while_agent_runs(
     assert registry.sessions() == []
 
 
-@pytest.fixture
-def live_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Session:
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    session = Session(
-        name="agent-sandbox-abcd1234",
-        engine="podman",
-        directory=tmp_path / "work",
-        cwd=tmp_path,
-        pid=os.getpid(),
-        started=datetime(2026, 11, 5, 10, 0, tzinfo=UTC),
-    )
-    session.directory.mkdir()
-    session.allowlist.create()
-    SessionRegistry(tmp_path / "state" / "agent-sandbox" / "sessions").register(session)
-    return session
-
-
-@pytest.fixture
-def reloads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    calls: list[str] = []
-    monkeypatch.setattr("agent_sandbox.engine.ComposeProject.reload_proxy", lambda self: calls.append(self.name))
-    return calls
-
-
-@pytest.fixture
-def host_resolver(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
-    table: dict[str, list[str]] = {}
-
-    def resolve(host: str, *_args: Any, **_kwargs: Any) -> list[tuple[Any, ...]]:
-        if host not in table:
-            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 0)) for ip in table[host]]
-
-    monkeypatch.setattr("agent_sandbox.hostdns.socket.getaddrinfo", resolve)
-    return table
-
-
 def test_allow_adds_exceptions_and_reloads(
     live_session: Session, reloads: list[str], host_resolver: dict[str, list[str]]
 ) -> None:
@@ -439,3 +400,43 @@ def test_complete_revoke_without_matching_session(tmp_path: Path, monkeypatch: p
     # Completion must stay quiet instead of failing in the user's shell
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     assert _complete(["revoke"], "") == []
+
+
+@pytest.fixture
+def fake_serve(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    seen: dict[str, Any] = {}
+
+    def run_app(app: Any, *, host: str, port: int, **_kwargs: Any) -> None:
+        seen.update(app=app, host=host, port=port)
+
+    monkeypatch.setattr("aiohttp.web.run_app", run_app)
+    return seen
+
+
+def test_webui_prints_url_with_token(fake_serve: dict[str, Any]) -> None:
+    result = CliRunner().invoke(cli, ["webui", "--port", "9000"])
+    assert result.exit_code == 0, result.output
+    assert fake_serve["host"] == "127.0.0.1"
+    assert fake_serve["port"] == 9000
+    [url] = [word for word in result.output.split() if word.startswith("http://")]
+    assert url.startswith("http://127.0.0.1:9000/?token=")
+    assert len(url.split("token=")[1]) >= 32
+
+
+def test_webui_without_extra_installed(fake_serve: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "aiohttp", None)
+    monkeypatch.delitem(sys.modules, "agent_sandbox.webui.server", raising=False)
+    result = CliRunner().invoke(cli, ["webui"])
+    assert result.exit_code == 1
+    assert "agent-sandbox[webui]" in result.output
+
+
+def test_webui_reports_busy_port(fake_serve: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
+    def busy(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(98, "Address already in use")
+
+    monkeypatch.setattr("aiohttp.web.run_app", busy)
+    result = CliRunner().invoke(cli, ["webui"])
+    assert result.exit_code == 1
+    assert "Address already in use" in result.output

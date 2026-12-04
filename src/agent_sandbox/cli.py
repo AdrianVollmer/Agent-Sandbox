@@ -10,6 +10,7 @@ import click
 if TYPE_CHECKING:
     from click.shell_completion import CompletionItem
 
+    from agent_sandbox.accesslog import Denial
     from agent_sandbox.config import Config
     from agent_sandbox.engine import ComposeProject
     from agent_sandbox.session import Session, SessionRegistry
@@ -259,58 +260,44 @@ def blocked(session_name: str | None) -> None:
 
     Destinations allowed since are left out.
     """
-    from agent_sandbox.accesslog import denied_destinations
-    from agent_sandbox.engine import EngineError
-
-    session = _select(session_name)
-    try:
-        log_text = session.project.proxy_access_log()
-    except EngineError as e:
-        raise click.ClickException(str(e)) from e
-    allowlist = session.allowlist
-    denials = [d for d in denied_destinations(log_text.splitlines()) if not allowlist.allows(d.host)]
-    if not denials:
-        click.echo("Nothing blocked")
-    for denial in denials:
+    for denial in _blocked(_select(session_name)):
         port = "" if denial.port is None else str(denial.port)
         click.echo(f"{denial.count:>5}  {denial.last_seen.strftime('%H:%M:%S')}  {port:>5}  {denial.host}")
 
 
-def _pinnable(entries: Iterable[str]) -> list[str]:
-    """Return the entries that can be resolved and pinned: not a wildcard, not a network."""
-    return [e for e in entries if "/" not in e and not e.startswith(".")]
+def _blocked(session: "Session") -> "list[Denial]":
+    """Return the session's blocked destinations, echoing a note if there are none."""
+    from agent_sandbox.control import blocked_destinations
+    from agent_sandbox.engine import EngineError
+
+    try:
+        denials = blocked_destinations(session)
+    except EngineError as e:
+        raise click.ClickException(str(e)) from e
+    if not denials:
+        click.echo("Nothing blocked")
+    return denials
 
 
 def _change_allowlist(session: "Session", destinations: Iterable[str], *, add: bool) -> None:
-    from agent_sandbox.allowlist import parse_destination
     from agent_sandbox.config import ConfigError
-    from agent_sandbox.engine import EngineError
-    from agent_sandbox.hostdns import resolve_on_host
+    from agent_sandbox.control import change_allowlist
 
-    allowlist = session.allowlist
     try:
-        requested = list(dict.fromkeys(map(parse_destination, destinations)))
-        changed = allowlist.add(requested) if add else allowlist.remove(requested)
+        change = change_allowlist(session, destinations, add=add)
     except ConfigError as e:
         raise click.UsageError(str(e)) from e
-    pinnable = _pinnable(changed)
-    if add and pinnable:
-        allowlist.pin_hosts(resolve_on_host(pinnable))
-    elif not add and pinnable:
-        allowlist.unpin_hosts(pinnable)
     verb, unchanged = ("allowed", "already allowed") if add else ("revoked", "not a dynamic exception")
-    for entry in changed:
+    for entry in change.changed:
         click.echo(f"{verb}: {entry}")
-    for entry in requested:
-        if entry not in changed:
-            click.echo(f"{unchanged}: {entry}")
-    if not changed:
-        return
-    try:
-        session.project.reload_proxy()
-    except EngineError as e:
-        raise click.ClickException(f"{e}. The change is saved and applies on the next successful reload.") from e
-    click.echo(f"Reloaded the proxy of session {session.short_id}")
+    for entry in change.unchanged:
+        click.echo(f"{unchanged}: {entry}")
+    if change.reload_error:
+        raise click.ClickException(
+            f"{change.reload_error}. The change is saved and applies on the next successful reload."
+        )
+    if change.changed:
+        click.echo(f"Reloaded the proxy of session {session.short_id}")
 
 
 @cli.command()
@@ -323,27 +310,15 @@ def allow(session_name: str | None, allow_all: bool, destinations: tuple[str, ..
     A destination is a domain (.example.com includes subdomains), an IP
     address or a network. Ports stay limited to those in the config.
     """
-    from agent_sandbox.engine import EngineError
-
     if allow_all and destinations:
         raise click.UsageError("--all takes no DESTINATIONS")
     if not allow_all and not destinations:
         raise click.UsageError("Pass DESTINATIONS or --all")
     session = _select(session_name)
     if allow_all:
-        from agent_sandbox.accesslog import denied_destinations
-
-        try:
-            log_text = session.project.proxy_access_log()
-        except EngineError as e:
-            raise click.ClickException(str(e)) from e
-        allowlist = session.allowlist
         # dict.fromkeys dedupes while preserving newest-first order
-        destinations = tuple(
-            dict.fromkeys(d.host for d in denied_destinations(log_text.splitlines()) if not allowlist.allows(d.host))
-        )
+        destinations = tuple(dict.fromkeys(d.host for d in _blocked(session)))
         if not destinations:
-            click.echo("Nothing blocked")
             return
     _change_allowlist(session, destinations, add=True)
 
@@ -357,3 +332,41 @@ def revoke(session_name: str | None, destinations: tuple[str, ...]) -> None:
     New connections are refused right away, open ones stay up.
     """
     _change_allowlist(_select(session_name), destinations, add=False)
+
+
+@cli.command()
+@click.option(
+    "--host",
+    default="127.0.0.1",
+    show_default=True,
+    help="Address to listen on. Anything but loopback lets the network reach shells in your sandboxes.",
+)
+@click.option("--port", default=8642, show_default=True, type=click.IntRange(1, 65535), help="Port to listen on.")
+@click.option("--open", "open_browser", is_flag=True, help="Open the UI in the default browser.")
+def webui(host: str, port: int, open_browser: bool) -> None:
+    """Watch and manage running sessions in the browser.
+
+    Shows each session's blocked destinations as they come in, lets you allow
+    and revoke destinations, and opens shells in the containers. Prints a URL
+    with a secret token; keep it to yourself, it grants all of that.
+    """
+    try:
+        from agent_sandbox.webui.server import serve
+    except ImportError as e:
+        raise click.ClickException(
+            "The web UI needs extra dependencies, install agent-sandbox[webui], "
+            "e.g. `uv tool install 'agent-sandbox[webui]'`"
+        ) from e
+
+    def announce(url: str) -> None:
+        click.echo(f"Open {click.style(url, bold=True)}")
+        click.echo("Press Ctrl+C to stop")
+        if open_browser:
+            import webbrowser
+
+            webbrowser.open(url)
+
+    try:
+        serve(_registry(), host=host, port=port, announce=announce)
+    except OSError as e:
+        raise click.ClickException(f"Cannot listen on {host}:{port}: {e}") from e

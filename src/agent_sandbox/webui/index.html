@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>agent-sandbox</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232B3530'/%3E%3Ccircle cx='8' cy='8' r='4' fill='%234FAE74'/%3E%3C/svg%3E">
+<link rel="preload" href="/static/vendor/fonts/barlow-semi-condensed-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/vendor/fonts/barlow-semi-condensed-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/vendor/fonts/barlow-semi-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/static/vendor/fonts/barlow-semi-condensed-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="bar">
+  <a class="wordmark" href="/">agent-sandbox</a>
+  <span class="live" id="live" data-state="ok"><span class="lamp"></span><span class="live-text">Live</span></span>
+</header>
+
+<div class="layout">
+  <nav class="sessions" aria-label="Sessions">
+    <h2 class="sessions-title">Sessions</h2>
+    <ol class="session-list" id="session-list"></ol>
+    <p class="empty" id="no-sessions" hidden>No sessions running. Start one with <code>agent-sandbox run</code>, it shows up here by itself.</p>
+  </nav>
+
+  <main class="desk" id="desk">
+    <section class="mimic" id="mimic" aria-label="Session overview">
+      <div class="station">
+        <span class="plate">agent</span>
+        <span class="station-note" id="mimic-cwd"></span>
+      </div>
+      <div class="track" aria-hidden="true"></div>
+      <div class="station station-proxy">
+        <span class="signal" id="signal" data-state="clear" aria-hidden="true"></span>
+        <span class="plate">proxy</span>
+        <span class="station-note" id="mimic-blocked"></span>
+      </div>
+      <div class="track track-gated" aria-hidden="true"><span class="gate"></span></div>
+      <div class="station">
+        <span class="plate">internet</span>
+        <span class="station-note" id="mimic-allowed"></span>
+      </div>
+    </section>
+
+    <div class="ledgers">
+      <section class="ledger" aria-labelledby="blocked-title">
+        <header class="ledger-head">
+          <h2 id="blocked-title">Blocked <span class="count" id="blocked-count"></span></h2>
+          <button class="btn btn-go" id="allow-all" type="button" hidden>Allow all</button>
+        </header>
+        <p class="note-error" id="blocked-error" hidden></p>
+        <ol class="rows" id="blocked-list"></ol>
+        <p class="empty" id="blocked-empty" hidden>Nothing blocked. Requests the proxy refuses show up here as they happen.</p>
+      </section>
+
+      <section class="ledger" aria-labelledby="allowed-title">
+        <header class="ledger-head">
+          <h2 id="allowed-title">Allowed for this session <span class="count" id="allowed-count"></span></h2>
+        </header>
+        <form class="add" id="add-form" autocomplete="off">
+          <label class="visually-hidden" for="add-input">Destination to allow</label>
+          <input id="add-input" name="destination" type="text" spellcheck="false" placeholder="example.com, .example.com or 10.0.0.0/8">
+          <button class="btn btn-go" type="submit">Allow</button>
+        </form>
+        <ol class="rows" id="allowed-list"></ol>
+        <p class="empty" id="allowed-empty" hidden>No exceptions yet. Only the destinations in the config are reachable.</p>
+      </section>
+    </div>
+
+    <section class="drawer" id="drawer" data-open="false" aria-label="Shell">
+      <div class="drawer-bar">
+        <h2>Shell</h2>
+        <div class="switch" role="radiogroup" aria-label="Container">
+          <label><input type="radio" name="service" value="agent" checked><span>agent</span></label>
+          <label><input type="radio" name="service" value="proxy"><span>proxy</span></label>
+        </div>
+        <span class="drawer-status" id="shell-status"></span>
+        <button class="btn" id="shell-toggle" type="button">Open shell</button>
+      </div>
+      <div class="terminal" id="terminal"></div>
+    </section>
+  </main>
+
+  <main class="desk desk-idle" id="idle" hidden>
+    <p class="empty">Pick a session on the left.</p>
+  </main>
+</div>
+
+<div class="status" id="status" role="status" aria-live="polite"></div>
+
+<script id="bootstrap" type="application/json">__BOOTSTRAP__</script>
+<script src="/static/app.js"></script>
+</body>
+</html>

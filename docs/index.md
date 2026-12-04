@@ -110,3 +110,26 @@ directory, mounted read-only into the proxy. `allow` and `revoke` rewrite
 them and make Squid reload. Connections already open stay up, so `revoke`
 only stops new ones. Nothing in the agent container can reach these files or
 the commands, so the agent can't grant itself access.
+
+## Web UI
+
+`agent-sandbox webui` does the same from a browser tab you keep open next to
+the agent: it lists the running sessions, shows what each one's proxy blocks
+as it happens, lets you allow and revoke destinations, and opens a shell in
+the agent or proxy container. It needs the `webui` extra:
+
+```sh
+uv tool install 'agent-sandbox[webui]'
+agent-sandbox webui                    # prints a URL to open
+agent-sandbox webui --open --port 9000
+```
+
+The server listens on `127.0.0.1` only. The printed URL carries a random
+token, which the browser swaps for a cookie on the first visit; requests
+without it are refused, as are requests under a foreign host name or from a
+foreign origin. The token grants shells in your sandboxes, so don't share it.
+`--host` can expose the UI to other machines, which you should only do on a
+network you trust.
+
+Shells start with `compose exec` in the session's container and end when you
+close the drawer or the tab.

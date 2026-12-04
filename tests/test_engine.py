@@ -179,3 +179,29 @@ def test_reload_script_fails_without_squid(tmp_path: Path) -> None:
     result = subprocess.run(["sh", "-c", reload_script(proc=str(tmp_path / "proc"))], capture_output=True, check=False)
     assert result.returncode == 1
     assert b"no squid process" in result.stderr
+
+
+def test_shell_command_execs_interactively_with_a_tty() -> None:
+    project = ComposeProject(engine="podman", file=Path("/x/compose.yaml"), name="p")
+    argv = project.shell_command("agent")
+    assert argv[:6] == ["podman", "compose", "-f", "/x/compose.yaml", "-p", "p"]
+    assert argv[6] == "exec"
+    # Without -T compose allocates a TTY, which the shell needs for job control
+    assert "-T" not in argv
+    assert argv[argv.index("-e") + 1] == "TERM=xterm-256color"
+    assert "agent" in argv
+
+
+def test_shell_command_prefers_bash(tmp_path: Path) -> None:
+    script = ComposeProject(engine="podman", file=tmp_path, name="p").shell_command("agent")[-1]
+    # Run the shell selection against a PATH with and without bash
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("bash", "sh"):
+        tool = bindir / name
+        tool.write_text(f"#!/bin/sh\necho {name}\n")
+        tool.chmod(0o755)
+    env = {"PATH": str(bindir)}
+    assert subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True).stdout == "bash\n"
+    (bindir / "bash").unlink()
+    assert subprocess.run(["/bin/sh", "-c", script], env=env, capture_output=True, text=True).stdout == "sh\n"

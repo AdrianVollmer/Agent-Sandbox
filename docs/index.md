@@ -48,6 +48,8 @@ agent-sandbox presets             # list domain presets (claude-code, debian, py
 agent-sandbox -v run              # debug logging
 ```
 
+`asx` is a shorter alias for `agent-sandbox`, e.g. `asx run` or `asx allow pypi.org`.
+
 Notes:
 
 - Environment values copied from the host end up in the generated compose file.

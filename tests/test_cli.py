@@ -2,6 +2,7 @@ import json
 import sys
 import tempfile
 from collections.abc import Callable
+from importlib.metadata import entry_points
 from pathlib import Path
 from typing import Any
 
@@ -440,3 +441,9 @@ def test_webui_reports_busy_port(fake_serve: dict[str, Any], monkeypatch: pytest
     result = CliRunner().invoke(cli, ["webui"])
     assert result.exit_code == 1
     assert "Address already in use" in result.output
+
+
+def test_console_scripts() -> None:
+    ours = [ep for ep in entry_points(group="console_scripts") if ep.value.startswith("agent_sandbox")]
+    scripts = {ep.name: ep.value for ep in ours}
+    assert scripts == {"agent-sandbox": "agent_sandbox.__main__:main", "asx": "agent_sandbox.__main__:main"}

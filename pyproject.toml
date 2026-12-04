@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 agent-sandbox = "agent_sandbox.__main__:main"
+asx = "agent_sandbox.__main__:main"
 
 [project.optional-dependencies]
 webui = [

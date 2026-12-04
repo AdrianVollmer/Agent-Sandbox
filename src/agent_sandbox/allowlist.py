@@ -64,6 +64,10 @@ class DynamicAllowlist:
         self._write(IPS_FILE, [])
         self._write(HOSTS_FILE, [])
 
+    def exists(self) -> bool:
+        """Return whether the session has the directory, i.e. was started by a version supporting it."""
+        return self.directory.is_dir()
+
     def domains(self) -> list[str]:
         """Return the allowed domains."""
         return self._read(DOMAINS_FILE)
@@ -131,7 +135,12 @@ class DynamicAllowlist:
         self._write(IPS_FILE, [e for e in entries if _is_network(e)])
 
     def _read(self, name: str) -> list[str]:
-        return [line for line in (self.directory / name).read_text().splitlines() if line]
+        try:
+            text = (self.directory / name).read_text()
+        except FileNotFoundError:
+            # Sessions started by older versions lack some or all files
+            return []
+        return [line for line in text.splitlines() if line]
 
     def _write(self, name: str, entries: list[str]) -> None:
         # Replace atomically, Squid may read the file at any time

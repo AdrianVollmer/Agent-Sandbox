@@ -1,3 +1,5 @@
+import shutil
+
 import pytest
 
 from agent_sandbox.config import ConfigError
@@ -79,3 +81,12 @@ def test_describe_session(live_session: Session) -> None:
         "started": live_session.started.isoformat(),
         "allowed": ["pypi.org"],
     }
+
+
+def test_change_allowlist_refuses_sessions_without_runtime_exceptions(
+    live_session: Session, reloads: list[str]
+) -> None:
+    shutil.rmtree(live_session.allowlist.directory)
+    with pytest.raises(ConfigError, match="older version"):
+        change_allowlist(live_session, ["pypi.org"], add=True)
+    assert reloads == []

@@ -8,8 +8,11 @@ from agent_sandbox.session import Session, SessionError, SessionRegistry, select
 STARTED = datetime(2026, 11, 5, 10, 0, tzinfo=UTC)
 
 
-def _session(name: str = "agent-sandbox-aaaa1111", cwd: str = "/work/a", pid: int = 100) -> Session:
-    return Session(name=name, engine="podman", directory=Path(f"/tmp/{name}"), cwd=Path(cwd), pid=pid, started=STARTED)
+def _session(
+    name: str = "agent-sandbox-aaaa1111", cwd: str = "/work/a", pid: int = 100, directory: Path | None = None
+) -> Session:
+    directory = directory or Path(f"/tmp/{name}")
+    return Session(name=name, engine="podman", directory=directory, cwd=Path(cwd), pid=pid, started=STARTED)
 
 
 def test_session_paths() -> None:
@@ -22,7 +25,7 @@ def test_session_paths() -> None:
 
 def test_registry_roundtrip_and_unregister(tmp_path: Path) -> None:
     registry = SessionRegistry(tmp_path / "sessions", is_alive=lambda _pid: True)
-    session = _session()
+    session = _session(directory=tmp_path)
     registry.register(session)
     assert registry.sessions() == [session]
     registry.unregister(session.name)
@@ -33,8 +36,8 @@ def test_registry_roundtrip_and_unregister(tmp_path: Path) -> None:
 def test_registry_prunes_dead_sessions(tmp_path: Path) -> None:
     # A `run` killed with SIGKILL never unregisters
     registry = SessionRegistry(tmp_path / "sessions", is_alive=lambda pid: pid == 1)
-    registry.register(_session("agent-sandbox-alive", pid=1))
-    registry.register(_session("agent-sandbox-dead", pid=2))
+    registry.register(_session("agent-sandbox-alive", pid=1, directory=tmp_path))
+    registry.register(_session("agent-sandbox-dead", pid=2, directory=tmp_path))
     assert [s.name for s in registry.sessions()] == ["agent-sandbox-alive"]
     assert sorted(p.name for p in (tmp_path / "sessions").iterdir()) == ["agent-sandbox-alive.json"]
 
@@ -80,3 +83,13 @@ def test_select_session(sessions: list[Session], name: str | None, cwd: str, exp
 def test_select_session_errors(sessions: list[Session], name: str | None, cwd: str, message: str) -> None:
     with pytest.raises(SessionError, match=message):
         select_session(sessions, name, Path(cwd))
+
+
+def test_registry_prunes_sessions_whose_directory_is_gone(tmp_path: Path) -> None:
+    # After a reboot /tmp is empty, but the stale entry's PID may be reused
+    registry = SessionRegistry(tmp_path / "sessions", is_alive=lambda _pid: True)
+    kept = _session("agent-sandbox-kept", directory=tmp_path)
+    registry.register(kept)
+    registry.register(_session("agent-sandbox-gone"))
+    assert registry.sessions() == [kept]
+    assert [p.name for p in (tmp_path / "sessions").iterdir()] == ["agent-sandbox-kept.json"]

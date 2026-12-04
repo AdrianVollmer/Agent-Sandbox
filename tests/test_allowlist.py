@@ -112,3 +112,13 @@ def test_unpin_hosts_drops_names(allowlist: DynamicAllowlist) -> None:
     allowlist.pin_hosts({"a.com": ["10.0.0.1"], "b.com": ["10.0.0.2"]})
     allowlist.unpin_hosts(["a.com", "missing.com"])
     assert allowlist.pins() == {"b.com": ["10.0.0.2"]}
+
+
+def test_missing_files_read_as_empty(tmp_path: Path) -> None:
+    # Sessions started by older versions lack some or all of the files
+    allowlist = DynamicAllowlist(tmp_path / "dynamic")
+    assert allowlist.entries() == []
+    assert allowlist.pins() == {}
+    assert not allowlist.exists()
+    allowlist.directory.mkdir()
+    assert allowlist.exists()

@@ -7,6 +7,7 @@ from typing import Any
 
 from agent_sandbox.accesslog import Denial, denied_destinations
 from agent_sandbox.allowlist import parse_destination
+from agent_sandbox.config import ConfigError
 from agent_sandbox.engine import EngineError
 from agent_sandbox.hostdns import resolve_on_host
 from agent_sandbox.session import Session
@@ -57,9 +58,13 @@ def _pinnable(entries: Iterable[str]) -> list[str]:
 def change_allowlist(session: Session, destinations: Iterable[str], *, add: bool) -> AllowlistChange:
     """Allow or revoke `destinations` for a running session and reload its proxy.
 
-    Raises ConfigError for an invalid destination, before anything changes.
+    Raises ConfigError for an invalid destination or a session that cannot
+    change its allowlist, before anything changes.
     """
     allowlist = session.allowlist
+    if not allowlist.exists():
+        msg = f"Session {session.short_id} was started by an older version and cannot be changed at runtime"
+        raise ConfigError(msg)
     requested = list(dict.fromkeys(map(parse_destination, destinations)))
     changed = allowlist.add(requested) if add else allowlist.remove(requested)
     unchanged = [e for e in requested if e not in changed]

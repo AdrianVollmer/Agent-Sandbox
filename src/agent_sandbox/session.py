@@ -126,6 +126,11 @@ class SessionRegistry:
                 log.debug("Pruning session %s, its process %d is gone", session.name, session.pid)
                 path.unlink(missing_ok=True)
                 continue
+            if not session.directory.is_dir():
+                # E.g. /tmp was cleared by a reboot and the PID got reused
+                log.debug("Pruning session %s, its directory %s is gone", session.name, session.directory)
+                path.unlink(missing_ok=True)
+                continue
             sessions.append(session)
         return sorted(sessions, key=lambda s: s.started)
 

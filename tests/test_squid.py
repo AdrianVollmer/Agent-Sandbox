@@ -59,7 +59,7 @@ def test_render_ips_only_has_no_empty_domain_acl() -> None:
     conf = render_squid_conf(ProxyConfig(allowed_ips=("192.168.178.10",)))
     assert "acl allowed_domains" not in conf
     assert "http_access allow allowed_domains" not in conf
-    assert "acl allowed_ips dst 192.168.178.10" in conf.splitlines()
+    assert "acl allowed_ips dst 192.168.178.10/32" in conf.splitlines()
 
 
 def test_render_dedupes_default_ports() -> None:
@@ -86,3 +86,40 @@ def test_render_points_hosts_file_at_the_dynamic_file() -> None:
     lines = conf.splitlines()
     assert "hosts_file /etc/squid/agent-sandbox/hosts" in lines
     assert sum(1 for line in lines if line.startswith("hosts_file ")) == 1
+
+
+def test_render_includes_dynamic_port_rules_before_port_checks() -> None:
+    conf = render_squid_conf(ProxyConfig(allowed_domains=("example.com",)))
+    lines = conf.splitlines()
+    include = "include /etc/squid/agent-sandbox/ports.conf"
+    assert include in lines
+    # Each rule pairs a destination with its port, so it may come before the port checks
+    assert lines.index(include) < lines.index("http_access deny !Safe_ports")
+
+
+def test_render_static_destinations_with_ports() -> None:
+    conf = render_squid_conf(
+        ProxyConfig(allowed_domains=("example.com", "db.internal:5432"), allowed_ips=("10.0.0.5:22", "10.0.0.6"))
+    )
+    lines = conf.splitlines()
+    assert "acl allowed_domains dstdomain example.com" in lines
+    assert "acl allowed_ips dst 10.0.0.6/32" in lines
+    for line in (
+        "acl static_port_22 port 22",
+        "acl static_ips_22 dst 10.0.0.5/32",
+        "http_access allow static_port_22 static_ips_22",
+        "acl static_port_5432 port 5432",
+        "acl static_domains_5432 dstdomain db.internal",
+        "http_access allow static_port_5432 static_domains_5432",
+    ):
+        assert line in lines
+        assert lines.index(line) < lines.index("http_access deny !Safe_ports")
+    # The ports are not opened for every destination
+    assert "acl Safe_ports port 80 443" in lines
+    assert "acl SSL_ports port 443" in lines
+
+
+def test_render_ported_only_has_no_empty_acls() -> None:
+    conf = render_squid_conf(ProxyConfig(allowed_domains=("db.internal:5432",)))
+    assert "acl allowed_domains" not in conf
+    assert "acl allowed_ips" not in conf

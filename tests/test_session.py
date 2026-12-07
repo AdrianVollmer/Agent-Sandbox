@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -93,3 +94,23 @@ def test_registry_prunes_sessions_whose_directory_is_gone(tmp_path: Path) -> Non
     registry.register(_session("agent-sandbox-gone"))
     assert registry.sessions() == [kept]
     assert [p.name for p in (tmp_path / "sessions").iterdir()] == ["agent-sandbox-kept.json"]
+
+
+def test_session_default_ports_roundtrip(tmp_path: Path) -> None:
+    session = Session(
+        name="agent-sandbox-aaaa1111",
+        engine="podman",
+        directory=tmp_path,
+        cwd=tmp_path,
+        pid=1,
+        started=STARTED,
+        default_ports=(80, 443, 8080),
+    )
+    assert Session.from_json(session.to_json()) == session
+
+
+def test_session_from_older_version_has_web_ports() -> None:
+    # Registry entries written before default_ports existed
+    session = _session()
+    data = {k: v for k, v in json.loads(session.to_json()).items() if k != "default_ports"}
+    assert Session.from_json(json.dumps(data)).default_ports == (80, 443)

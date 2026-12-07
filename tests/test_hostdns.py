@@ -45,3 +45,8 @@ def test_resolve_on_host_asks_for_ipv4_only() -> None:
     resolve_on_host(["a.intern"], resolve=resolve)
     # The container networks are IPv4 only
     assert seen["family"] == socket.AF_INET
+
+
+def test_pinnable_names_strips_ports() -> None:
+    proxy = ProxyConfig(allowed_domains=("db.intern:5432", "db.intern", ".x.intern:22", "web.intern:8080"))
+    assert pinnable_names(proxy) == ["db.intern", "web.intern"]

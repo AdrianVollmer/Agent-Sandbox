@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from agent_sandbox.allowlist import DynamicAllowlist
+from agent_sandbox.destination import WEB_PORTS
 from agent_sandbox.engine import ComposeProject
 
 log = logging.getLogger(__name__)
@@ -37,6 +38,8 @@ class Session:
     cwd: Path
     pid: int
     started: datetime
+    # The ports that allowed destinations without a port of their own are reachable on
+    default_ports: tuple[int, ...] = WEB_PORTS
 
     @property
     def short_id(self) -> str:
@@ -62,6 +65,7 @@ class Session:
             "cwd": str(self.cwd),
             "pid": self.pid,
             "started": self.started.isoformat(),
+            "default_ports": list(self.default_ports),
         }
         return json.dumps(data, indent=2) + "\n"
 
@@ -76,6 +80,8 @@ class Session:
             cwd=Path(data["cwd"]),
             pid=int(data["pid"]),
             started=datetime.fromisoformat(data["started"]),
+            # Missing in entries written by older versions
+            default_ports=tuple(int(p) for p in data.get("default_ports", WEB_PORTS)),
         )
 
 

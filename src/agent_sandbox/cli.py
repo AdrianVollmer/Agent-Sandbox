@@ -151,6 +151,7 @@ def run(config_path: Path | None, engine: str | None, rebuild: bool, command: tu
         cwd=Path.cwd(),
         pid=os.getpid(),
         started=datetime.now().astimezone(),
+        default_ports=config.proxy.default_ports(),
     )
     registry = _registry()
     log.info("Starting %s with %s compose", project.name, engine)
@@ -308,7 +309,9 @@ def allow(session_name: str | None, allow_all: bool, destinations: tuple[str, ..
     """Let a running session reach DESTINATIONS until it ends.
 
     A destination is a domain (.example.com includes subdomains), an IP
-    address or a network. Ports stay limited to those in the config.
+    address or a network. Without a port, it is reachable on 80, 443 and
+    `proxy.allowed_ports`. With one (db.internal:5432, [fd00::1]:22), only on
+    that port.
     """
     if allow_all and destinations:
         raise click.UsageError("--all takes no DESTINATIONS")
@@ -316,8 +319,10 @@ def allow(session_name: str | None, allow_all: bool, destinations: tuple[str, ..
         raise click.UsageError("Pass DESTINATIONS or --all")
     session = _select(session_name)
     if allow_all:
+        from agent_sandbox.control import denial_destination
+
         # dict.fromkeys dedupes while preserving newest-first order
-        destinations = tuple(dict.fromkeys(d.host for d in _blocked(session)))
+        destinations = tuple(dict.fromkeys(denial_destination(session, d) for d in _blocked(session)))
         if not destinations:
             return
     _change_allowlist(session, destinations, add=True)

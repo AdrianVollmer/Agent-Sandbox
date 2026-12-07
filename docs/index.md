@@ -57,10 +57,17 @@ Notes:
   the run.
 - Tools that ignore proxy environment variables will have no network access.
   That is intended.
-- Besides domains, `proxy.allowed_ips` takes IP addresses and networks, and
-  `proxy.allowed_ports` opens destination ports beyond 80 and 443. To reach a
-  service on the host, allow `host.containers.internal` (podman) or the
-  host's bridge address, usually `172.17.0.1` (docker), plus its port.
+- Besides domains, `proxy.allowed_ips` takes IP addresses and networks.
+  `proxy.allowed_ports` opens destination ports beyond 80 and 443 for every
+  allowed destination. To open a port for one destination only, append it:
+  `db.internal:5432`, `10.0.0.5:22`, or `[fd00::1]:22` for IPv6. Such an
+  entry is reachable on that port only. To reach a service on the host, allow
+  `host.containers.internal` (podman) or the host's bridge address, usually
+  `172.17.0.1` (docker), with its port.
+- Other ports still go through the proxy: plain HTTP works, and so does
+  anything that can tunnel over HTTP `CONNECT`, such as ssh with
+  `ProxyCommand`. Clients that only speak raw TCP and ignore `HTTP_PROXY`
+  (most database clients, for example) can't connect.
 - If the host resolves names the containers can't (internal domains via VPN
   or split DNS), set `proxy.host_dns = true`. The tool then resolves the
   allowed names on the host at startup and pins them in the proxy's
@@ -87,6 +94,7 @@ session from another terminal, without restarting:
 agent-sandbox sessions                 # running sessions and their exceptions
 agent-sandbox blocked                  # what the proxy denied, newest first
 agent-sandbox allow pypi.org .pythonhosted.org
+agent-sandbox allow db.internal:5432   # this port only
 agent-sandbox allow --all              # unblock everything `blocked` just listed
 agent-sandbox revoke pypi.org
 agent-sandbox allow -s 1a2b3c4d 10.0.0.5   # pick a session by its ID
@@ -101,14 +109,18 @@ exceptions. Enable it with Click's mechanism, e.g. for bash:
 and `fish_source` work the same way).
 
 A destination is a domain (a leading dot includes subdomains), an IP address
-or a network. Exceptions last until the session ends; to keep one, add it to
-the config. They don't open extra ports. Non-wildcard names are resolved on
+or a network. Without a port, it is reachable on 80, 443 and
+`proxy.allowed_ports`; with one (`db.internal:5432`, `[fd00::1]:22`), only on
+that port. `blocked` shows the port of each denied request, and `allow --all`
+adds it where needed. Exceptions last until the session ends; to keep one,
+add it to the config. Non-wildcard names are resolved on
 the host and pinned for the proxy, same as `proxy.host_dns` does at startup,
 so they work in environments where Squid's own resolver cannot reach a DNS
 server.
 
 How it works: each session keeps its exceptions in files in its temporary
-directory, mounted read-only into the proxy. `allow` and `revoke` rewrite
+directory, mounted read-only into the proxy. Destinations with a port become
+rules in a file that squid.conf includes. `allow` and `revoke` rewrite
 them and make Squid reload. Connections already open stay up, so `revoke`
 only stops new ones. Nothing in the agent container can reach these files or
 the commands, so the agent can't grant itself access.

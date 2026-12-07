@@ -1,7 +1,6 @@
 """Loading and validating the TOML configuration."""
 
 import hashlib
-import ipaddress
 import logging
 import re
 import tomllib
@@ -10,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agent_sandbox.destination import WEB_PORTS, Destination
 from agent_sandbox.presets import PRESETS
 
 log = logging.getLogger(__name__)
@@ -21,7 +21,6 @@ DEFAULT_PROXY_IMAGE = "docker.io/ubuntu/squid:latest"
 BUILD_IMAGE_REPO = "localhost/agent-sandbox"
 ENGINES = ("podman", "docker")
 
-_DOMAIN_RE = re.compile(r"^\.?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$", re.IGNORECASE)
 _ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -29,23 +28,11 @@ class ConfigError(Exception):
     """Raised for missing or invalid configuration."""
 
 
-def is_valid_domain(domain: str) -> bool:
-    """Return whether `domain` is a host name, optionally with a leading dot for subdomains."""
-    return bool(_DOMAIN_RE.match(domain))
-
-
-def parse_network(value: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
-    """Parse an IP address or network, raising ValueError for invalid ones.
-
-    Strict, since host bits set in a network (10.1.2.3/8) are most likely a typo.
-    """
-    return ipaddress.ip_network(value, strict=True)
-
-
 @dataclass(frozen=True)
 class ProxyConfig:
     """Settings for the Squid sidecar that is the agent's only way out."""
 
+    # Entries may carry a port, `host:port` or `[ipv6]:port`
     allowed_domains: tuple[str, ...] = ()
     presets: tuple[str, ...] = ()
     allowed_ips: tuple[str, ...] = ()
@@ -59,6 +46,14 @@ class ProxyConfig:
     def domains(self) -> tuple[str, ...]:
         """Return the domains from all presets followed by the explicit ones."""
         return (*(d for name in self.presets for d in PRESETS[name]), *self.allowed_domains)
+
+    def destinations(self) -> list[Destination]:
+        """Return all allowed destinations: presets, domains, then IPs."""
+        return [Destination.parse(value) for value in (*self.domains(), *self.allowed_ips)]
+
+    def default_ports(self) -> tuple[int, ...]:
+        """Return the ports every destination without its own port is reachable on."""
+        return tuple(dict.fromkeys((*WEB_PORTS, *self.allowed_ports)))
 
 
 @dataclass(frozen=True)
@@ -210,13 +205,17 @@ def _parse_proxy(data: Mapping[str, Any]) -> ProxyConfig:
             "the agent would have no network access"
         )
     for domain in domains:
-        if not is_valid_domain(domain):
-            raise ConfigError(f"proxy.allowed_domains: invalid domain {domain!r}")
+        try:
+            Destination.parse(domain)
+        except ValueError as e:
+            raise ConfigError(f"proxy.allowed_domains: invalid domain {domain!r}") from e
     for ip in ips:
         try:
-            parse_network(ip)
-        except ValueError as e:
-            raise ConfigError(f"proxy.allowed_ips: invalid IP address or network {ip!r}") from e
+            destination = Destination.parse(ip)
+        except ValueError:
+            destination = None
+        if destination is None or not destination.is_network:
+            raise ConfigError(f"proxy.allowed_ips: invalid IP address or network {ip!r}")
     allowed_ports = _int_list(data, "allowed_ports", prefix)
     for allowed_port in allowed_ports:
         _check_port(allowed_port, f"{prefix}allowed_ports")

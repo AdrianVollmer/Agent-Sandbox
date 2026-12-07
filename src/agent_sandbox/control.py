@@ -8,6 +8,7 @@ from typing import Any
 from agent_sandbox.accesslog import Denial, denied_destinations
 from agent_sandbox.allowlist import parse_destination
 from agent_sandbox.config import ConfigError
+from agent_sandbox.destination import Destination
 from agent_sandbox.engine import EngineError
 from agent_sandbox.hostdns import resolve_on_host
 from agent_sandbox.session import Session
@@ -47,12 +48,26 @@ def blocked_destinations(session: Session) -> list[Denial]:
     """
     allowlist = session.allowlist
     log_text = session.project.proxy_access_log()
-    return [d for d in denied_destinations(log_text.splitlines()) if not allowlist.allows(d.host)]
+    return [
+        d
+        for d in denied_destinations(log_text.splitlines())
+        if not allowlist.allows(d.host, d.port, default_ports=session.default_ports)
+    ]
 
 
-def _pinnable(entries: Iterable[str]) -> list[str]:
-    """Return the entries that can be resolved and pinned: not a wildcard, not a network."""
-    return [e for e in entries if "/" not in e and not e.startswith(".")]
+def denial_destination(session: Session, denial: Denial) -> str:
+    """Return what to allow so the denied requests go through: the host, plus the port if it is not a default one."""
+    try:
+        return str(Destination.for_request(denial.host, denial.port, default_ports=session.default_ports))
+    except ValueError:
+        # Let change_allowlist report it like any other invalid destination
+        return denial.host
+
+
+def _pinnable(entries: Iterable[str]) -> set[str]:
+    """Return the names in `entries` that can be resolved and pinned: not a wildcard, not a network."""
+    destinations = map(Destination.parse, entries)
+    return {d.host for d in destinations if not d.is_network and not d.is_wildcard}
 
 
 def change_allowlist(session: Session, destinations: Iterable[str], *, add: bool) -> AllowlistChange:
@@ -66,13 +81,19 @@ def change_allowlist(session: Session, destinations: Iterable[str], *, add: bool
         msg = f"Session {session.short_id} was started by an older version and cannot be changed at runtime"
         raise ConfigError(msg)
     requested = list(dict.fromkeys(map(parse_destination, destinations)))
+    if add and not allowlist.supports_ports() and (ported := [e for e in requested if Destination.parse(e).port]):
+        msg = (
+            f"Session {session.short_id} was started by an older version and cannot allow single ports "
+            f"({', '.join(ported)}), restart it or allow the destinations without a port"
+        )
+        raise ConfigError(msg)
     changed = allowlist.add(requested) if add else allowlist.remove(requested)
     unchanged = [e for e in requested if e not in changed]
-    if pinnable := _pinnable(changed):
-        if add:
-            allowlist.pin_hosts(resolve_on_host(pinnable))
-        else:
-            allowlist.unpin_hosts(pinnable)
+    if add and (names := _pinnable(changed)):
+        allowlist.pin_hosts(resolve_on_host(sorted(names)))
+    elif not add and (names := _pinnable(changed) - _pinnable(allowlist.entries())):
+        # Names still allowed on another port stay pinned
+        allowlist.unpin_hosts(names)
     if not changed:
         return AllowlistChange(changed, unchanged)
     log.info("%s %s for session %s", "Allowed" if add else "Revoked", ", ".join(changed), session.short_id)

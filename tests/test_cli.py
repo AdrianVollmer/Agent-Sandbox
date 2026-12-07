@@ -204,6 +204,7 @@ def test_run_registers_session_while_agent_runs(
     [session] = during
     assert session.cwd == Path.cwd()
     assert session.allowlist.entries() == []
+    assert session.default_ports == (80, 443)
     assert (
         f"{session.allowlist.directory}:/etc/squid/agent-sandbox:ro,Z"
         in fake_run["compose"]["services"]["proxy"]["volumes"]
@@ -255,7 +256,7 @@ def test_allow_nothing_new_skips_reload(live_session: Session, reloads: list[str
 
 
 def test_allow_rejects_invalid_destination(live_session: Session, reloads: list[str]) -> None:
-    result = CliRunner().invoke(cli, ["allow", "pypi.org:443"])
+    result = CliRunner().invoke(cli, ["allow", "pypi.org:0"])
     assert result.exit_code == 2
     assert "Invalid destination" in result.output
     assert live_session.allowlist.entries() == []
@@ -447,3 +448,16 @@ def test_console_scripts() -> None:
     ours = [ep for ep in entry_points(group="console_scripts") if ep.value.startswith("agent_sandbox")]
     scripts = {ep.name: ep.value for ep in ours}
     assert scripts == {"agent-sandbox": "agent_sandbox.__main__:main", "asx": "agent_sandbox.__main__:main"}
+
+
+def test_allow_all_keeps_ports_beyond_the_defaults(
+    live_session: Session,
+    reloads: list[str],
+    host_resolver: dict[str, list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log = ACCESS_LOG + "1793872477.321 0 10.89.0.3 TCP_DENIED/403 3385 CONNECT db.internal:5432 - HIER_NONE/- -\n"
+    monkeypatch.setattr("agent_sandbox.engine.ComposeProject.proxy_access_log", lambda self: log)
+    result = CliRunner().invoke(cli, ["allow", "--all"])
+    assert result.exit_code == 0, result.output
+    assert sorted(live_session.allowlist.entries()) == ["db.internal:5432", "github.com", "pypi.org"]

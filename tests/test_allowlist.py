@@ -15,13 +15,14 @@ from agent_sandbox.config import ConfigError
         ("10.1.2.3", "10.1.2.3/32"),
         ("10.0.0.0/8", "10.0.0.0/8"),
         ("fd00::1", "fd00::1/128"),
+        ("db.internal:5432", "db.internal:5432"),
     ],
 )
 def test_parse_destination(value: str, expected: str) -> None:
     assert parse_destination(value) == expected
 
 
-@pytest.mark.parametrize("value", ["", "exa mple.com", "example.com:443", "http://example.com", "10.1.2.3/8", "-a.com"])
+@pytest.mark.parametrize("value", ["", "exa mple.com", "example.com:0", "http://example.com", "10.1.2.3/8", "-a.com"])
 def test_parse_destination_rejects_garbage(value: str) -> None:
     # A bad entry makes Squid die on reconfigure, so nothing unvalidated may reach the files
     with pytest.raises(ConfigError):
@@ -39,7 +40,13 @@ def test_create_makes_empty_files_readable_by_the_proxy_user(allowlist: DynamicA
     assert allowlist.entries() == []
     for path in (allowlist.directory, *allowlist.directory.iterdir()):
         assert stat.S_IMODE(path.stat().st_mode) & 0o005 == (0o005 if path.is_dir() else 0o004)
-    assert sorted(p.name for p in allowlist.directory.iterdir()) == ["domains.txt", "hosts", "ips.txt"]
+    assert sorted(p.name for p in allowlist.directory.iterdir()) == [
+        "domains.txt",
+        "hosts",
+        "ips.txt",
+        "ports.conf",
+        "ports.txt",
+    ]
 
 
 def test_add_splits_domains_and_ips(allowlist: DynamicAllowlist) -> None:
@@ -84,7 +91,55 @@ def test_remove(allowlist: DynamicAllowlist) -> None:
 )
 def test_allows(allowlist: DynamicAllowlist, host: str, allowed: bool) -> None:
     allowlist.add(["pypi.org", ".example.com", "10.1.0.0/16"])
-    assert allowlist.allows(host) is allowed
+    assert allowlist.allows(host, 443, default_ports=(80, 443)) is allowed
+
+
+def test_allows_checks_ports(allowlist: DynamicAllowlist) -> None:
+    allowlist.add(["pypi.org", "db.internal:5432"])
+    assert not allowlist.allows("pypi.org", 5432, default_ports=(80, 443))
+    assert allowlist.allows("db.internal", 5432, default_ports=(80, 443))
+    assert not allowlist.allows("db.internal", 443, default_ports=(80, 443))
+
+
+def test_add_with_port_writes_squid_rules(allowlist: DynamicAllowlist) -> None:
+    added = allowlist.add(["db.internal:5432", "10.0.0.5:22", "pypi.org", "[fd00::1]:5432", ".corp.example:5432"])
+    assert added == ["db.internal:5432", "10.0.0.5/32:22", "pypi.org", "[fd00::1/128]:5432", ".corp.example:5432"]
+    # Ported entries stay out of the portless ACL files
+    assert (allowlist.directory / "domains.txt").read_text() == "pypi.org\n"
+    assert (allowlist.directory / "ips.txt").read_text() == ""
+    assert (allowlist.directory / "ports.txt").read_text() == (
+        "db.internal:5432\n10.0.0.5/32:22\n[fd00::1/128]:5432\n.corp.example:5432\n"
+    )
+    assert (allowlist.directory / "ports.conf").read_text().splitlines() == [
+        "acl dynamic_port_22 port 22",
+        "acl dynamic_ips_22 dst 10.0.0.5/32",
+        "http_access allow dynamic_port_22 dynamic_ips_22",
+        "acl dynamic_port_5432 port 5432",
+        "acl dynamic_domains_5432 dstdomain db.internal .corp.example",
+        "acl dynamic_ips_5432 dst fd00::1/128",
+        "http_access allow dynamic_port_5432 dynamic_domains_5432",
+        "http_access allow dynamic_port_5432 dynamic_ips_5432",
+    ]
+    assert allowlist.entries() == [
+        "pypi.org",
+        "db.internal:5432",
+        "10.0.0.5/32:22",
+        "[fd00::1/128]:5432",
+        ".corp.example:5432",
+    ]
+
+
+def test_same_host_with_and_without_port_are_separate_entries(allowlist: DynamicAllowlist) -> None:
+    assert allowlist.add(["db.internal", "db.internal:5432"]) == ["db.internal", "db.internal:5432"]
+    assert allowlist.remove(["db.internal:5432"]) == ["db.internal:5432"]
+    assert allowlist.entries() == ["db.internal"]
+    assert (allowlist.directory / "ports.conf").read_text() == ""
+
+
+def test_add_ported_wildcard_drops_covered_domains_on_that_port(allowlist: DynamicAllowlist) -> None:
+    allowlist.add(["a.example.com:5432", "a.example.com:22"])
+    allowlist.add([".example.com:5432"])
+    assert allowlist.entries() == ["a.example.com:22", ".example.com:5432"]
 
 
 def test_pin_hosts_writes_etc_hosts_format(allowlist: DynamicAllowlist) -> None:

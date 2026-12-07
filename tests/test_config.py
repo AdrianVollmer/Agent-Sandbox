@@ -214,6 +214,16 @@ def test_allowed_ips_and_ports(write_config: Callable[..., Path]) -> None:
     assert proxy.allowed_ports == (11434, 8080)
 
 
+def test_destinations_with_ports(write_config: Callable[..., Path]) -> None:
+    proxy = load_config(
+        write_config(
+            '[agent]\nimage = "i"\n[proxy]\n'
+            'allowed_domains = ["db.internal:5432"]\nallowed_ips = ["10.0.0.5:22", "[fd00::1]:22"]'
+        )
+    ).proxy
+    assert [str(d) for d in proxy.destinations()] == ["db.internal:5432", "10.0.0.5/32:22", "[fd00::1/128]:22"]
+
+
 @pytest.mark.parametrize(
     ("proxy", "message"),
     [
@@ -225,6 +235,9 @@ def test_allowed_ips_and_ports(write_config: Callable[..., Path]) -> None:
         ('presets = ["debian"]\nallowed_ports = ["80"]', r"proxy\.allowed_ports: expected a list of integers"),
         ('presets = ["debian"]\nallowed_ports = [true]', r"proxy\.allowed_ports: expected a list of integers"),
         ("allowed_ports = [8080]", r"must not be empty without presets or allowed_ips"),
+        ('allowed_ips = ["10.0.0.5:0"]', r"proxy\.allowed_ips: invalid IP address or network '10\.0\.0\.5:0'"),
+        ('allowed_ips = ["db.internal:5432"]', r"proxy\.allowed_ips: invalid IP address or network"),
+        ('allowed_domains = ["db.internal:99999"]', r"proxy\.allowed_domains: invalid domain 'db\.internal:99999'"),
     ],
 )
 def test_invalid_ips_and_ports(write_config: Callable[..., Path], proxy: str, message: str) -> None:
@@ -241,3 +254,10 @@ def test_host_dns(write_config: Callable[..., Path]) -> None:
 def test_host_dns_must_be_bool(write_config: Callable[..., Path]) -> None:
     with pytest.raises(ConfigError, match=r"proxy\.host_dns: expected a boolean"):
         load_config(write_config('[agent]\nimage = "i"\n[proxy]\npresets = ["debian"]\nhost_dns = "yes"'))
+
+
+def test_default_ports(write_config: Callable[..., Path]) -> None:
+    proxy = load_config(
+        write_config('[agent]\nimage = "i"\n[proxy]\npresets = ["debian"]\nallowed_ports = [8080, 443]')
+    ).proxy
+    assert proxy.default_ports() == (80, 443, 8080)

@@ -21,7 +21,8 @@ Resolver = Callable[..., list[tuple[Any, ...]]]
 
 def pinnable_names(proxy: ProxyConfig) -> list[str]:
     """Return the allowed names that can be pinned; wildcards cannot."""
-    return [d for d in normalize_domains(proxy.domains()) if not d.startswith(".")]
+    names = (d.host for d in proxy.destinations() if not d.is_network)
+    return [name for name in normalize_domains(names) if not name.startswith(".")]
 
 
 def resolve_on_host(names: Iterable[str], resolve: Resolver | None = None) -> dict[str, list[str]]:

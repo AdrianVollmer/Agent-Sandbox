@@ -132,6 +132,7 @@ async def test_api_session_detail(client: TestClient[Any, Any], access_log: None
     [blocked] = data["blocked"]
     assert blocked["host"] == "pypi.org"
     assert blocked["port"] == 443
+    assert blocked["destination"] == "pypi.org"
     assert blocked["count"] == 1
     assert data["blocked_error"] is None
 
@@ -177,7 +178,7 @@ async def test_api_allow_all(
 
 
 async def test_api_allow_rejects_invalid(client: TestClient[Any, Any], reloads: list[str]) -> None:
-    response = await client.post("/api/sessions/abcd1234/allow", json={"destinations": ["pypi.org:443"]})
+    response = await client.post("/api/sessions/abcd1234/allow", json={"destinations": ["pypi.org:0"]})
     assert response.status == 400
     assert "Invalid destination" in (await response.json())["error"]
     response = await client.post("/api/sessions/abcd1234/allow", json={"destinations": "pypi.org"})
@@ -214,3 +215,18 @@ async def test_shell_rejects_unknown_service(client: TestClient[Any, Any]) -> No
 
 def test_create_app_returns_application(registry: SessionRegistry) -> None:
     assert isinstance(create_app(registry, TOKEN), web.Application)
+
+
+async def test_api_allow_all_keeps_ports_beyond_the_defaults(
+    client: TestClient[Any, Any],
+    live_session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    reloads: list[str],
+    host_resolver: dict[str, list[str]],
+) -> None:
+    log = "1793872477.321 0 10.89.0.3 TCP_DENIED/403 3385 CONNECT db.internal:5432 - HIER_NONE/- text/html\n"
+    monkeypatch.setattr("agent_sandbox.engine.ComposeProject.proxy_access_log", lambda self: log)
+    data = await (await client.get("/api/sessions/abcd1234")).json()
+    assert data["blocked"][0]["destination"] == "db.internal:5432"
+    response = await client.post("/api/sessions/abcd1234/allow", json={"all": True})
+    assert (await response.json())["changed"] == ["db.internal:5432"]

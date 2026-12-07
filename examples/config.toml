@@ -73,11 +73,15 @@ presets = ["claude-code", "debian", "uv", "npm"]
 # Destination ports allowed in addition to 80 and 443. They apply to every
 # allowed destination.
 # allowed_ports = [11434]
+# To open a port for one destination only, append it. Such an entry is
+# reachable on that port only, not on 80/443. IPv6 needs brackets.
+# allowed_domains = ["db.internal:5432"]
+# allowed_ips = ["10.0.0.5:22", "[fd00::1]:22"]
 #
 # To reach a service on the host, allow host.containers.internal (rootless
-# podman) as a domain plus the service's port. The host's LAN IP may not work
-# with rootless podman, since the container network can reuse that address.
-# allowed_domains = ["host.containers.internal"]
+# podman) with the service's port. The host's LAN IP may not work with
+# rootless podman, since the container network can reuse that address.
+# allowed_domains = ["host.containers.internal:11434"]
 
 # Resolve all allowed names (not wildcards) on the host at startup and pin the
 # addresses in the proxy's /etc/hosts. Use this when the host resolves names

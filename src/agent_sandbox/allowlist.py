@@ -1,52 +1,56 @@
 """Exceptions to the proxy allowlist that can be added while a session runs.
 
-The entries live in two files in the session directory, which is mounted
-read-only into the proxy and referenced by file ACLs in squid.conf. Squid
-rereads them on reconfigure.
+The entries live in files in the session directory, which is mounted
+read-only into the proxy. Destinations without a port go into two files
+referenced by file ACLs in squid.conf; those with a port are kept in a list
+and rendered into rules that squid.conf includes. Squid rereads all of them
+on reconfigure.
 """
 
-import ipaddress
 import logging
 import os
 import tempfile
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from agent_sandbox.config import ConfigError, is_valid_domain, parse_network
-from agent_sandbox.squid import DOMAINS_FILE, HOSTS_FILE, IPS_FILE, normalize_domains
+from agent_sandbox.config import ConfigError
+from agent_sandbox.destination import Destination
+from agent_sandbox.squid import (
+    DOMAINS_FILE,
+    HOSTS_FILE,
+    IPS_FILE,
+    PORT_RULES_FILE,
+    normalize_domains,
+    render_port_rules,
+)
 
 log = logging.getLogger(__name__)
 
+# The destinations with a port, in their canonical form
+PORTS_FILE = "ports.txt"
+
 
 def parse_destination(value: str) -> str:
-    """Return the normalized form of a domain, IP address or network, or raise ConfigError.
+    """Return the canonical form of a destination, or raise ConfigError.
 
     Squid dies on reconfigure if an ACL file holds an invalid entry, so
     everything is validated before it is written.
     """
     try:
-        return str(parse_network(value))
-    except ValueError:
-        pass
-    if is_valid_domain(value):
-        return value.lower()
-    raise ConfigError(f"Invalid destination {value!r}, expected a domain (.example.com for subdomains), IP or network")
+        return str(Destination.parse(value))
+    except ValueError as e:
+        raise ConfigError(str(e)) from e
 
 
-def _is_network(entry: str) -> bool:
-    return "/" in entry
-
-
-def _matches(host: str, entry: str) -> bool:
-    if _is_network(entry):
-        try:
-            return ipaddress.ip_address(host) in ipaddress.ip_network(entry)
-        except ValueError:
-            return False
-    if entry.startswith("."):
-        return host == entry[1:] or host.endswith(entry)
-    return host == entry
+def _drop_covered(destinations: list[Destination]) -> list[Destination]:
+    """Drop destinations with a port that a wildcard on the same port covers, like normalize_domains does."""
+    kept = []
+    for destination in destinations:
+        same_port = [d.host for d in destinations if d.port == destination.port and not d.is_network]
+        if destination.is_network or destination.host in normalize_domains([*same_port, destination.host]):
+            kept.append(destination)
+    return kept
 
 
 @dataclass(frozen=True)
@@ -60,9 +64,13 @@ class DynamicAllowlist:
         self.directory.mkdir(mode=0o755)
         # mkdir's mode is subject to the umask
         self.directory.chmod(0o755)
-        self._write(DOMAINS_FILE, [])
-        self._write(IPS_FILE, [])
+        self._write(PORT_RULES_FILE, [])
+        self._save([])
         self._write(HOSTS_FILE, [])
+
+    def supports_ports(self) -> bool:
+        """Return whether the session's squid.conf includes the rules for destinations with a port."""
+        return (self.directory / PORT_RULES_FILE).is_file()
 
     def exists(self) -> bool:
         """Return whether the session has the directory, i.e. was started by a version supporting it."""
@@ -76,14 +84,24 @@ class DynamicAllowlist:
         """Return the allowed IP networks, single addresses as /32 or /128."""
         return self._read(IPS_FILE)
 
-    def entries(self) -> list[str]:
-        """Return all entries, domains first."""
-        return [*self.domains(), *self.networks()]
+    def ported(self) -> list[str]:
+        """Return the destinations limited to a port."""
+        return self._read(PORTS_FILE)
 
-    def allows(self, host: str) -> bool:
-        """Return whether `host` (a name or an IP address) matches an entry."""
-        host = host.lower()
-        return any(_matches(host, entry) for entry in self.entries())
+    def entries(self) -> list[str]:
+        """Return all entries: domains, networks, then those with a port."""
+        return [*self.domains(), *self.networks(), *self.ported()]
+
+    def destinations(self) -> list[Destination]:
+        """Return all entries, parsed."""
+        return [Destination.parse(entry) for entry in self.entries()]
+
+    def allows(self, host: str, port: int | None, *, default_ports: Collection[int]) -> bool:
+        """Return whether a request to `host` (a name or an IP address) on `port` matches an entry.
+
+        Entries without a port cover `default_ports`.
+        """
+        return any(d.matches(host, port, default_ports=default_ports) for d in self.destinations())
 
     def add(self, values: Iterable[str]) -> list[str]:
         """Add destinations and return the ones that were not there yet.
@@ -131,8 +149,15 @@ class DynamicAllowlist:
         self._write(HOSTS_FILE, lines)
 
     def _save(self, entries: list[str]) -> None:
-        self._write(DOMAINS_FILE, normalize_domains(e for e in entries if not _is_network(e)))
-        self._write(IPS_FILE, [e for e in entries if _is_network(e)])
+        destinations = [Destination.parse(e) for e in entries]
+        portless = [d for d in destinations if d.port is None]
+        ported = _drop_covered([d for d in destinations if d.port is not None])
+        self._write(DOMAINS_FILE, normalize_domains(d.host for d in portless if not d.is_network))
+        self._write(IPS_FILE, [d.host for d in portless if d.is_network])
+        # Sessions started by older versions don't include the rules, see supports_ports
+        if self.supports_ports():
+            self._write(PORT_RULES_FILE, render_port_rules(ported, "dynamic"))
+            self._write(PORTS_FILE, [str(d) for d in ported])
 
     def _read(self, name: str) -> list[str]:
         try:

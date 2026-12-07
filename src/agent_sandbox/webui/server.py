@@ -21,7 +21,7 @@ from aiohttp import WSMsgType, web
 from agent_sandbox.accesslog import Denial
 from agent_sandbox.compose import AGENT_SERVICE, PROXY_SERVICE
 from agent_sandbox.config import ConfigError
-from agent_sandbox.control import blocked_destinations, change_allowlist, describe_session
+from agent_sandbox.control import blocked_destinations, change_allowlist, denial_destination, describe_session
 from agent_sandbox.engine import EngineError
 from agent_sandbox.session import Session, SessionRegistry
 from agent_sandbox.webui.terminal import PtyProcess
@@ -112,10 +112,12 @@ def _session(request: web.Request) -> Session:
     )
 
 
-def _denial(denial: Denial) -> dict[str, Any]:
+def _denial(session: Session, denial: Denial) -> dict[str, Any]:
     return {
         "host": denial.host,
         "port": denial.port,
+        # What the Allow button sends
+        "destination": denial_destination(session, denial),
         "count": denial.count,
         "last_seen": denial.last_seen.isoformat(),
     }
@@ -124,7 +126,7 @@ def _denial(denial: Denial) -> dict[str, Any]:
 async def _detail(session: Session) -> dict[str, Any]:
     """Return what the UI shows about one session."""
     try:
-        blocked = [_denial(d) for d in await asyncio.to_thread(blocked_destinations, session)]
+        blocked = [_denial(session, d) for d in await asyncio.to_thread(blocked_destinations, session)]
         error = None
     except EngineError as e:
         blocked, error = [], str(e)
@@ -165,7 +167,7 @@ async def _destinations(request: web.Request, session: Session) -> list[str]:
     if isinstance(body, dict) and body.get("all") is True:
         denials = await asyncio.to_thread(blocked_destinations, session)
         # dict.fromkeys dedupes while preserving newest-first order
-        return list(dict.fromkeys(d.host for d in denials))
+        return list(dict.fromkeys(denial_destination(session, d) for d in denials))
     destinations = body.get("destinations") if isinstance(body, dict) else None
     if not isinstance(destinations, list) or not all(isinstance(d, str) for d in destinations):
         raise web.HTTPBadRequest(

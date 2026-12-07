@@ -136,15 +136,24 @@
     );
   }
 
+  // The same host can be blocked on several ports
+  function denialKey(denial) {
+    return `${denial.host} ${denial.port}`;
+  }
+
   function blockedRow(denial) {
     const allow = el("button", { class: "btn btn-go", type: "button" }, "Allow");
-    allow.addEventListener("click", () => change("allow", [denial.host], allow));
+    allow.addEventListener("click", () => change("allow", [denial.destination], allow));
     const actions = el("div", { class: "row-actions" }, allow);
-    const wildcard = parentWildcard(denial.host);
-    if (wildcard) {
+    const parent = parentWildcard(denial.host);
+    if (parent) {
+      // The server adds the port when it is not one every destination gets
+      const ported = denial.destination === `${denial.host}:${denial.port}`;
+      const wildcard = ported ? `${parent}:${denial.port}` : parent;
+      const where = ported ? ` on port ${denial.port}` : "";
       const wide = el(
         "button",
-        { class: "btn btn-quiet", type: "button", title: `Allow ${wildcard.slice(1)} and all its subdomains` },
+        { class: "btn btn-quiet", type: "button", title: `Allow ${parent.slice(1)} and all its subdomains${where}` },
         wildcard,
       );
       wide.addEventListener("click", () => change("allow", [wildcard], wide));
@@ -176,8 +185,8 @@
 
     // Rows that were not there on the previous render get a brief highlight
     const seen = state.seenBlocked.get(session.id);
-    const fresh = seen ? blocked.filter((d) => !seen.has(d.host)) : [];
-    state.seenBlocked.set(session.id, new Set(blocked.map((d) => d.host)));
+    const fresh = seen ? blocked.filter((d) => !seen.has(denialKey(d))) : [];
+    state.seenBlocked.set(session.id, new Set(blocked.map(denialKey)));
 
     $("mimic-cwd").textContent = shortPath(session.cwd);
     $("mimic-cwd").title = session.cwd;
@@ -196,10 +205,10 @@
     $("blocked-empty").hidden = blocked.length > 0 || Boolean(detail.blocked_error);
     $("blocked-error").hidden = !detail.blocked_error;
     $("blocked-error").textContent = detail.blocked_error ? `Cannot read the proxy's log: ${detail.blocked_error}` : "";
-    const freshHosts = new Set(fresh.map((d) => d.host));
-    reconcile($("blocked-list"), blocked, (d) => d.host, blockedRow, (node, d) => {
+    const freshKeys = new Set(fresh.map(denialKey));
+    reconcile($("blocked-list"), blocked, denialKey, blockedRow, (node, d) => {
       updateBlockedRow(node, d);
-      if (freshHosts.has(d.host)) {
+      if (freshKeys.has(denialKey(d))) {
         node.classList.remove("row-new");
         void node.offsetWidth; // restart the animation
         node.classList.add("row-new");
